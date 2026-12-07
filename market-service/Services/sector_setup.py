@@ -6,6 +6,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from yahooquery import Screener, Ticker
 
+from Services.market_data_mode import get_data_source, is_mock_mode
+from Services.mock_market_data import get_mock_sector_data
 from Services.yahooquery_client import get_ticker_modules
 
 # In-memory cache for sector data (10-minute TTL to reduce Yahoo Finance rate limits)
@@ -119,6 +121,9 @@ def fetch_single_ticker(quote, sector_name):
     }
 
 def get_sector_data(sector_name):
+    if is_mock_mode():
+        return get_mock_sector_data(sector_name)
+
     try:
         now = time.time()
         normalized_key = sector_name.strip().lower()
@@ -257,6 +262,7 @@ def get_sector_data(sector_name):
 
         result = {
             "sector": normalized_name,
+            "dataSource": get_data_source(),
             "stats": {
                 "avgPe": round(float(avg_pe), 2),
                 "avgMarketCap": float(avg_mcap),

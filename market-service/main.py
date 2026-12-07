@@ -7,6 +7,8 @@ from Services.cagr import calculate_cagr
 from Services.screener import get_financials
 from Services.sector_setup import get_sector_data
 from Services.advisor import analyze_stock
+from Services.market_data_mode import get_data_source, is_mock_mode
+from Services.mock_market_data import get_mock_history, get_mock_price
 from Services.yahooquery_client import get_ticker_modules
 import math
 import time
@@ -21,6 +23,13 @@ CACHE_TTL = 300  # 5 minutes
 @app.api_route("/", methods=["GET", "HEAD"])
 def home():
     return {"message": "Market Service Running"}
+
+@app.get("/mode")
+def get_market_data_mode():
+    return {
+        "dataSource": get_data_source(),
+        "isMock": is_mock_mode(),
+    }
 
 @app.get("/cagr/{symbol}")
 def get_cagr(symbol: str):
@@ -39,10 +48,15 @@ def get_advisor(symbol: str):
     metrics = get_financials(symbol)
     if "error" in metrics:
         return metrics
-    return analyze_stock(metrics)
+    analysis = analyze_stock(metrics)
+    analysis["dataSource"] = metrics.get("dataSource", get_data_source())
+    return analysis
 
 @app.get("/price/{symbol}")
 def get_price(symbol: str):
+    if is_mock_mode():
+        return get_mock_price(symbol)
+
     now = time.time()
     if symbol in price_cache:
         cached_data, timestamp = price_cache[symbol]
@@ -90,7 +104,8 @@ def get_price(symbol: str):
             "previousClose": previous_close,
             "dayChange": round(day_change, 2),
             "dayChangePercent": round(day_change_percent, 2),
-            "sector": sector
+            "sector": sector,
+            "dataSource": get_data_source(),
         }
         
         # Update cache
@@ -102,6 +117,9 @@ def get_price(symbol: str):
 
 @app.get("/history/{symbol}")
 def get_history(symbol: str, days: int = 30):
+    if is_mock_mode():
+        return get_mock_history(symbol, days)
+
     now = time.time()
     cache_key = f"{symbol}_{days}"
     if cache_key in history_cache:
@@ -129,7 +147,11 @@ def get_history(symbol: str, days: int = 30):
                     "price": round(price, 4),
                 }
             )
-        data = {"symbol": symbol, "history": data_list}
+        data = {
+            "symbol": symbol,
+            "history": data_list,
+            "dataSource": get_data_source(),
+        }
         
         # Update cache
         history_cache[cache_key] = (data, now)

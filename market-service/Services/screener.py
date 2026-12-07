@@ -5,6 +5,8 @@ import pandas as pd
 import numpy as np
 from yahooquery import Ticker
 
+from Services.market_data_mode import get_data_source, is_mock_mode
+from Services.mock_market_data import get_mock_financials
 from Services.yahooquery_client import get_ticker_modules
 
 logger = logging.getLogger(__name__)
@@ -72,6 +74,9 @@ def _income_statement_matrix(statement):
 
 
 def get_financials(symbol):
+    if is_mock_mode():
+        return get_mock_financials(symbol)
+
     try:
         ticker = Ticker(symbol)
         modules = get_ticker_modules(ticker, symbol)
@@ -166,6 +171,7 @@ def get_financials(symbol):
             "profitSeries": profit_series,
             "companyName": price.get("shortName")
             or modules.get("quoteType", {}).get("shortName"),
+            "dataSource": get_data_source(),
         }
 
     except Exception as e:

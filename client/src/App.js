@@ -10,10 +10,12 @@ import Compare from "./pages/Compare";
 import News from "./pages/News";
 import Advisor from "./pages/Advisor";
 import DailyReport from "./pages/DailyReport";
+import MarketDataNotice from "./components/MarketDataNotice";
 
 function App() {
   return (
     <BrowserRouter>
+      <MarketDataNotice />
       <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<Login />} />

@@ -5,6 +5,19 @@ import axios from "axios";
 
 const router = express.Router();
 
+router.get("/data-mode", async (_req, res) => {
+  const marketServiceUrl =
+    process.env.MARKET_SERVICE_URL || "http://127.0.0.1:8000";
+
+  try {
+    const { data } = await axios.get(`${marketServiceUrl}/mode`);
+    res.json(data);
+  } catch (err) {
+    console.error("[MarketDataMode] Failed to read market data mode:", err.message);
+    res.status(502).json({ error: "Market data mode is unavailable." });
+  }
+});
+
 router.get("/", (req, res) => {
   res.send("Stock Route Working");
 });
