@@ -1,5 +1,5 @@
 fastapi==0.115.6
 uvicorn
-yfinance
+yahooquery==2.4.1
 pandas
 numpy

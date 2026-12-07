@@ -1,28 +1,30 @@
-import yfinance as yf
 import pandas as pd
 import numpy as np
 import traceback
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor
+from yahooquery import Screener, Ticker
+
+from Services.yahooquery_client import get_ticker_modules
 
 # In-memory cache for sector data (10-minute TTL to reduce Yahoo Finance rate limits)
 sector_cache = {}
 SECTOR_CACHE_TTL = 600
 
-# Map user-friendly sector names to yfinance sector keys
-SECTOR_KEYS = {
-    "Basic Materials": "basic-materials",
-    "Communication Services": "communication-services",
-    "Consumer Cyclical": "consumer-cyclical",
-    "Consumer Defensive": "consumer-defensive",
-    "Energy": "energy",
-    "Financial Services": "financial-services",
-    "Healthcare": "healthcare",
-    "Industrials": "industrials",
-    "Real Estate": "real-estate",
-    "Technology": "technology",
-    "Utilities": "utilities"
+# Map user-friendly sector names to Yahooquery's predefined sector screens.
+SECTOR_SCREENERS = {
+    "Basic Materials": "ms_basic_materials",
+    "Communication Services": "ms_communication_services",
+    "Consumer Cyclical": "ms_consumer_cyclical",
+    "Consumer Defensive": "ms_consumer_defensive",
+    "Energy": "ms_energy",
+    "Financial Services": "ms_financial_services",
+    "Healthcare": "ms_healthcare",
+    "Industrials": "ms_industrials",
+    "Real Estate": "ms_real_estate",
+    "Technology": "ms_technology",
+    "Utilities": "ms_utilities",
 }
 
 def convert_to_native(val):
@@ -49,48 +51,72 @@ def convert_to_native(val):
     except (ValueError, TypeError):
         return 0
 
-def fetch_single_ticker(symbol, sector_name):
-    """Fetch info for a single ticker with error handling"""
-    try:
-        ticker = yf.Ticker(symbol)
-        info = ticker.info
-        
-        if not info or not isinstance(info, dict):
-            return None
-            
-        current_price = info.get("currentPrice") or info.get("regularMarketPrice")
-        prev_close = info.get("previousClose") or info.get("regularMarketPreviousClose")
-        
-        if current_price and prev_close:
-            try:
-                change = float(current_price) - float(prev_close)
-                change_p = (change / float(prev_close)) * 100
-            except:
-                change = 0
-                change_p = 0
-        else:
-            change = 0
-            change_p = 0
+def fetch_single_ticker(quote, sector_name):
+    symbol = quote.get("symbol")
+    if not symbol:
+        raise ValueError("Yahooquery sector screen returned a ticker without a symbol.")
 
-        return {
-            "symbol": symbol,
-            "name": info.get("shortName", symbol),
-            "price": convert_to_native(current_price),
-            "marketCap": convert_to_native(info.get("marketCap", 0)),
-            "peRatio": convert_to_native(info.get("trailingPE", 0)),
-            "beta": convert_to_native(info.get("beta", 0)),
-            "fiftyTwoWeekHigh": convert_to_native(info.get("fiftyTwoWeekHigh", 0)),
-            "fiftyTwoWeekLow": convert_to_native(info.get("fiftyTwoWeekLow", 0)),
-            "dividendYield": convert_to_native((info.get("dividendYield", 0) or 0) * 100),
-            "priceToBook": convert_to_native(info.get("priceToBook", 0)),
-            "change": round(float(change), 2),
-            "changePercent": round(float(change_p), 2),
-            "volume": convert_to_native(info.get("volume", 0)),
-            "sector": sector_name,
-            "industry": info.get("industry", "Unknown")
-        }
-    except Exception:
-        return None
+    modules = get_ticker_modules(Ticker(symbol), symbol)
+    price_info = modules.get("price") or {}
+    summary = modules.get("summaryDetail") or {}
+    key_stats = modules.get("defaultKeyStatistics") or {}
+    financial_data = modules.get("financialData") or {}
+    profile = modules.get("assetProfile") or {}
+
+    current_price = (
+        price_info.get("regularMarketPrice")
+        or financial_data.get("currentPrice")
+        or quote.get("regularMarketPrice")
+    )
+    previous_close = (
+        price_info.get("regularMarketPreviousClose")
+        or summary.get("previousClose")
+        or quote.get("regularMarketPreviousClose")
+    )
+    change = (
+        float(current_price) - float(previous_close)
+        if current_price is not None and previous_close not in (None, 0)
+        else 0
+    )
+    change_percent = (
+        change / float(previous_close) * 100
+        if previous_close not in (None, 0)
+        else 0
+    )
+
+    dividend_yield = summary.get("dividendYield")
+    return {
+        "symbol": symbol,
+        "name": price_info.get("shortName") or quote.get("shortName") or symbol,
+        "price": convert_to_native(current_price),
+        "marketCap": convert_to_native(
+            price_info.get("marketCap") or quote.get("marketCap")
+        ),
+        "peRatio": convert_to_native(
+            summary.get("trailingPE") or key_stats.get("trailingPE")
+        ),
+        "beta": convert_to_native(key_stats.get("beta")),
+        "fiftyTwoWeekHigh": convert_to_native(
+            summary.get("fiftyTwoWeekHigh") or quote.get("fiftyTwoWeekHigh")
+        ),
+        "fiftyTwoWeekLow": convert_to_native(
+            summary.get("fiftyTwoWeekLow") or quote.get("fiftyTwoWeekLow")
+        ),
+        "dividendYield": convert_to_native(
+            float(dividend_yield or 0) * 100
+        ),
+        "priceToBook": convert_to_native(
+            key_stats.get("priceToBook") or summary.get("priceToBook")
+        ),
+        "change": round(change, 2),
+        "changePercent": round(change_percent, 2),
+        "volume": convert_to_native(
+            price_info.get("regularMarketVolume")
+            or quote.get("regularMarketVolume")
+        ),
+        "sector": sector_name,
+        "industry": profile.get("industry", "Unknown"),
+    }
 
 def get_sector_data(sector_name):
     try:
@@ -101,34 +127,38 @@ def get_sector_data(sector_name):
             if now - timestamp < SECTOR_CACHE_TTL:
                 return cached_data
 
-        mapped_key = None
+        screen_id = None
         normalized_name = sector_name.capitalize()
         
-        for k, v in SECTOR_KEYS.items():
+        for k, v in SECTOR_SCREENERS.items():
             if k.lower() == sector_name.lower():
-                mapped_key = v
+                screen_id = v
                 normalized_name = k
                 break
                 
-        if not mapped_key:
+        if not screen_id:
             return {"error": f"Sector '{sector_name}' not found."}
 
-        sector_obj = yf.Sector(mapped_key)
-        top_companies = sector_obj.top_companies
-        
-        if top_companies is None or top_companies.empty:
+        screen_response = Screener().get_screeners(screen_id, count=25)
+        screen_data = screen_response.get(screen_id)
+        if not isinstance(screen_data, dict):
+            raise ValueError(f"No Yahooquery screen data returned for {normalized_name}.")
+
+        quotes = screen_data.get("quotes")
+        if not isinstance(quotes, list) or not quotes:
             return {"error": f"No summary data available for {normalized_name}"}
-        
-        if hasattr(top_companies, 'index'):
-            tickers = top_companies.index.tolist()
-        else:
-            tickers = top_companies['symbol'].tolist() if 'symbol' in top_companies.columns else []
-        
-        if not tickers:
+
+        quotes = [quote for quote in quotes if isinstance(quote, dict)]
+        if not quotes:
             return {"error": f"No ticker symbols found for {normalized_name}"}
         
         with ThreadPoolExecutor(max_workers=4) as executor:
-            results = list(executor.map(lambda s: fetch_single_ticker(s, normalized_name), tickers[:25]))
+            results = list(
+                executor.map(
+                    lambda quote: fetch_single_ticker(quote, normalized_name),
+                    quotes[:25],
+                )
+            )
         
         data = [r for r in results if r is not None]
 

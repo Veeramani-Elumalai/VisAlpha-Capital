@@ -1,11 +1,14 @@
 from fastapi import FastAPI
-import yfinance as yf
+from datetime import date, timedelta
+
+from yahooquery import Ticker
+
 from Services.cagr import calculate_cagr
 from Services.screener import get_financials
 from Services.sector_setup import get_sector_data
 from Services.advisor import analyze_stock
+from Services.yahooquery_client import get_ticker_modules
 import math
-import pandas as pd
 import time
 
 app = FastAPI()
@@ -47,8 +50,11 @@ def get_price(symbol: str):
             return cached_data
 
     try:
-        ticker = yf.Ticker(symbol)
-        info = ticker.info
+        modules = get_ticker_modules(Ticker(symbol), symbol)
+        price_info = modules.get("price") or {}
+        summary = modules.get("summaryDetail") or {}
+        financial_data = modules.get("financialData") or {}
+        profile = modules.get("assetProfile") or {}
         
         def safe_float(val, default=0.0):
             try:
@@ -57,14 +63,26 @@ def get_price(symbol: str):
             except (TypeError, ValueError):
                 return default
 
-        current_price = safe_float(info.get("currentPrice") or info.get("regularMarketPrice") or info.get("ask"))
-        previous_close = safe_float(info.get("previousClose") or info.get("regularMarketPreviousClose") or current_price, current_price)
+        current_price = safe_float(
+            price_info.get("regularMarketPrice")
+            or financial_data.get("currentPrice")
+            or price_info.get("ask")
+        )
+        if current_price <= 0:
+            raise ValueError(f"Yahooquery returned no current price for {symbol}.")
+
+        previous_close = safe_float(
+            price_info.get("regularMarketPreviousClose")
+            or summary.get("previousClose")
+            or current_price,
+            current_price,
+        )
         
         day_change = current_price - previous_close
         day_change_percent = (day_change / previous_close) * 100 if previous_close else 0
         day_change_percent = day_change_percent if math.isfinite(day_change_percent) else 0.0
         
-        sector = info.get("sector", "Unknown")
+        sector = profile.get("sector", "Unknown")
 
         data = {
             "symbol": symbol, 
@@ -92,16 +110,25 @@ def get_history(symbol: str, days: int = 30):
             return cached_data
 
     try:
-        ticker = yf.Ticker(symbol)
-        period = f"{days}d"
-        hist = ticker.history(period=period)
+        ticker = Ticker(symbol)
+        start = date.today() - timedelta(days=days)
+        end = date.today() + timedelta(days=1)
+        hist = ticker.history(
+            start=start.isoformat(), end=end.isoformat(), interval="1d"
+        )
         
         data_list = []
-        for date, row in hist.iterrows():
-            price = float(row["Close"])
+        for index, row in hist.iterrows():
+            history_date = index[-1] if isinstance(index, tuple) else index
+            price = float(row["close"])
             if not math.isfinite(price) or price <= 0:
                 continue
-            data_list.append({"date": date.strftime("%Y-%m-%d"), "price": round(price, 4)})
+            data_list.append(
+                {
+                    "date": history_date.strftime("%Y-%m-%d"),
+                    "price": round(price, 4),
+                }
+            )
         data = {"symbol": symbol, "history": data_list}
         
         # Update cache

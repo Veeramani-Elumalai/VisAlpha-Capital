@@ -1,6 +1,10 @@
-import yfinance as yf
+import re
+
 import pandas as pd
 import numpy as np
+from yahooquery import Ticker
+
+from Services.yahooquery_client import get_ticker_modules
 
 def format_number(num):
     if pd.isna(num):
@@ -36,14 +40,49 @@ def df_to_table(df, label):
     return df_t.to_dict(orient="records")
 
 
+def _income_statement_matrix(statement):
+    if not isinstance(statement, pd.DataFrame):
+        raise ValueError("Yahooquery did not return an income statement.")
+    if statement.empty:
+        return pd.DataFrame()
+
+    frame = statement.reset_index()
+    date_column = next(
+        (column for column in ("asOfDate", "date") if column in frame.columns),
+        None,
+    )
+    if date_column is None:
+        raise ValueError("Yahooquery income statement is missing report dates.")
+
+    frame = frame.set_index(date_column).drop(
+        columns=["symbol", "periodType"], errors="ignore"
+    )
+    frame.index = pd.to_datetime(frame.index, errors="coerce")
+    frame = frame.loc[~frame.index.isna()].sort_index()
+    frame.columns = [
+        re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(column))
+        for column in frame.columns
+    ]
+    frame.index.name = None
+    return frame.T
+
+
 def get_financials(symbol):
     try:
-        ticker = yf.Ticker(symbol)
-        info = ticker.info
+        ticker = Ticker(symbol)
+        modules = get_ticker_modules(ticker, symbol)
+        profile = modules.get("assetProfile") or {}
+        price = modules.get("price") or {}
+        summary = modules.get("summaryDetail") or {}
+        key_stats = modules.get("defaultKeyStatistics") or {}
+        financial_data = modules.get("financialData") or {}
 
-        # Financials
-        quarterly_df = ticker.quarterly_income_stmt
-        annual_df = ticker.income_stmt
+        quarterly_df = _income_statement_matrix(
+            ticker.income_statement(frequency="q", trailing=False)
+        )
+        annual_df = _income_statement_matrix(
+            ticker.income_statement(frequency="a", trailing=False)
+        )
 
         # Get Revenue and Net Income for charts (Annual)
         revenue_series = []
@@ -55,8 +94,22 @@ def get_financials(symbol):
 
             for date, row in sorted_fin.iterrows():
                 try:
-                    revenue = row.get("Total Revenue") or row.get("Operating Revenue")
-                    profit = row.get("Net Income") or row.get("Net Income Common Stockholders", 0)
+                    revenue = next(
+                        (
+                            row.get(name)
+                            for name in ("Total Revenue", "Operating Revenue")
+                            if pd.notna(row.get(name))
+                        ),
+                        None,
+                    )
+                    profit = next(
+                        (
+                            row.get(name)
+                            for name in ("Net Income", "Net Income Common Stockholders")
+                            if pd.notna(row.get(name))
+                        ),
+                        None,
+                    )
                     
                     if not pd.isna(revenue):
                         revenue_series.append({
@@ -93,19 +146,22 @@ def get_financials(symbol):
 
         return {
             "symbol": symbol,
-            "sector": info.get("sector"),
-            "industry": info.get("industry"),
-            "marketCap": format_number(info.get("marketCap")),
-            "pe": info.get("trailingPE"),
-            "roe": info.get("returnOnEquity"),
-            "debtToEquity": info.get("debtToEquity"),
+            "sector": profile.get("sector"),
+            "industry": profile.get("industry"),
+            "marketCap": format_number(
+                price.get("marketCap") or summary.get("marketCap")
+            ),
+            "pe": summary.get("trailingPE") or key_stats.get("trailingPE"),
+            "roe": financial_data.get("returnOnEquity"),
+            "debtToEquity": financial_data.get("debtToEquity"),
             "quarterly": df_to_table(quarterly_df, "Quarter"),
             "annual": df_to_table(annual_df, "Year"),
             "revenueCagr": revenue_cagr,
             "profitCagr": profit_cagr,
             "revenueSeries": revenue_series,
             "profitSeries": profit_series,
-            "companyName": info.get("shortName")
+            "companyName": price.get("shortName")
+            or modules.get("quoteType", {}).get("shortName"),
         }
 
     except Exception as e:
