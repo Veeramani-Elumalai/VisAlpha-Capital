@@ -1,3 +1,4 @@
+import logging
 import re
 
 import pandas as pd
@@ -5,6 +6,9 @@ import numpy as np
 from yahooquery import Ticker
 
 from Services.yahooquery_client import get_ticker_modules
+
+logger = logging.getLogger(__name__)
+
 
 def format_number(num):
     if pd.isna(num):
@@ -165,4 +169,5 @@ def get_financials(symbol):
         }
 
     except Exception as e:
+        logger.exception("Failed to fetch financials for %s", symbol)
         return {"error": str(e)}

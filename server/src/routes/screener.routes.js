@@ -13,15 +13,33 @@ router.get("/:symbol", auth, async (req, res) => {
       `${MARKET_SERVICE_URL}/screener/${symbol}`
     );
 
-    const hasData = data.sector || (data.quarterly && data.quarterly.length > 0) || (data.annual && data.annual.length > 0);
+    const hasData = Boolean(
+      data.sector ||
+      (data.quarterly && data.quarterly.length > 0) ||
+      (data.annual && data.annual.length > 0)
+    );
+    const quoteSummaryError = data.quoteSummary?.error;
+    const providerError =
+      data.error ||
+      (typeof quoteSummaryError === "string"
+        ? quoteSummaryError
+        : quoteSummaryError?.description ||
+          (quoteSummaryError ? JSON.stringify(quoteSummaryError) : null));
 
-    if (data.error || (data.quoteSummary && data.quoteSummary.error) || !hasData) {
-      return res.status(400).json({ msg: "Invalid symbol" });
+    if (providerError || !hasData) {
+      const message =
+        providerError || `Market service returned no screener data for ${symbol}.`;
+      console.error(`[Screener] Market service failed for ${symbol}:`, message);
+      return res.status(502).json({ msg: message });
     }
 
     res.json(data);
   } catch (err) {
-    res.status(500).json({ msg: "Screener fetch failed" });
+    console.error(
+      `[Screener] Request failed for ${req.params.symbol}:`,
+      err.response?.data || err.message
+    );
+    res.status(502).json({ msg: "Screener market data request failed." });
   }
 });
 
